@@ -75,10 +75,12 @@ namespace PicoFlashStorage
     buffer[12] = eraseCount >> 8;
     buffer[13] = eraseCount;
     setCRC(0, 14);
+    FlashStorage::beginFlashAccess();
     uint32_t ints = save_and_disable_interrupts();
     flash_range_erase(sectorNumber * FLASH_SECTOR_SIZE, FLASH_SECTOR_SIZE);
     flash_range_program(sectorNumber * FLASH_SECTOR_SIZE, buffer, FLASH_PAGE_SIZE);
     restore_interrupts(ints);
+    FlashStorage::endFlashAccess();
     PFS_LOG(3, "formatting sector %d with eraseCount %d\r\n", sectorNumber, eraseCount);
     return isValid() && getFreeMemoryStartOffset() <= 16;
   }
@@ -94,9 +96,16 @@ namespace PicoFlashStorage
     memcpy(buffer, pageAddress, FLASH_PAGE_SIZE);
     memcpy(buffer + bufferOffset, block->getBuffer(), 8);
     PFS_LOG(3, "writing block at flash address %X\r\n", (unsigned)(uintptr_t)address);
+    FlashStorage::beginFlashAccess();
     uint32_t ints = save_and_disable_interrupts();
     flash_range_program(flashOffset, buffer, FLASH_PAGE_SIZE);
     restore_interrupts(ints);
+    FlashStorage::endFlashAccess();
+    if (memcmp(address, block->getBuffer(), 8) != 0)
+    {
+      PFS_LOG(1, "verify of block at flash address %X failed\r\n", (unsigned)(uintptr_t)address);
+      return false;
+    }
     return true;
   }
 

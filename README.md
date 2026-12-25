@@ -3,7 +3,14 @@
 A wear-leveling flash storage library for persistent data on **RP2040** (Arduino-Pico).  
 It manages multiple flash sectors with automatic wear leveling, CRC integrity checks, and an 8-byte block API for configuration data, counters, and similar small persistent values.
 
-**Current version: 1.2.0**
+**Current version: 1.2.1**
+
+## What's new in 1.2.1
+
+- The other core is stopped while the flash is erased/programmed. This requires that it is started with `setup1()`/`loop1()`, not with `multicore_launch_core1()`.
+- `FlashStorage::setAccessCallbacks()` to synchronize time critical code of the other core.
+- Written blocks are verified, `hasWriteError()` tells if the last write failed.
+- The oldest sector is not erased if its data couldn't be preserved.
 
 ## What's new in 1.2.0
 

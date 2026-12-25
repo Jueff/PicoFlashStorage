@@ -80,6 +80,7 @@ namespace PicoFlashStorage
         else
         {
           PFS_LOG(1, "format of sector % d with eraseCount % d failed\r\n", i, maxEraseCount);
+          delete pSectors[i];
           pSectors[i] = NULL;
         }
       }
@@ -108,13 +109,16 @@ namespace PicoFlashStorage
     return !writeError;
   }
 
-  // Writes to the first sector with free space, the last sector is kept reserved.
-  // Never skips a sector which still has free blocks, otherwise older data would win on lookup.
+  // Writes to the newest sector with data or to the following ones, the last sector is kept reserved.
+  // Never skips a sector which still has free blocks and never writes to a sector which is older than
+  // existing data, otherwise older data would win on lookup.
   // Returns true if a sector with free space was found, written tells if the data has been stored.
   bool FlashStorage::writeToFreeBlock(FlashWriteBlock* block, bool& written)
   {
     written = false;
-    for (uint16_t i = 0; i < sectorCount - 1; i++)
+    uint16_t newest = sectorCount - 1;
+    while (newest > 0 && pSectors[newest]->getFirstFreeBlock() == 0) newest--;
+    for (uint16_t i = newest; i < sectorCount - 1; i++)
     {
       for (uint8_t retry = 0; retry < 3 && pSectors[i]->hasFreeBlock(); retry++)
       {
@@ -148,7 +152,7 @@ namespace PicoFlashStorage
     bool written;
     if (writeToFreeBlock(block, written)) return written;
     PFS_LOG(3, "no free block found to write type %d/%d\r\n", block->getType(), block->getSubtype());
-    bool allBlocksFree = pSectors[sectorCount - 1]->getFirstFreeBlock() == 0;
+    bool allBlocksFree = pSectors[sectorCount - 1]->isHeaderValid() && pSectors[sectorCount - 1]->getFirstFreeBlock() == 0;
 
     // Use BlockIndex to collect live blocks that must be preserved before reclaim
     BlockIndex index(this);
@@ -168,16 +172,21 @@ namespace PicoFlashStorage
     }
     if (!allBlocksFree)
     {
-      // this may happen in two cases: 
+      // this may happen in three cases: 
       // 1) the last preserve operation failed with power failure 
       // 2) the last sector is not reserved free because of update from previous implementation that didn't keep one free sector
+      // 3) the last sector couldn't be formatted because of a flash error
       PFS_LOG(6, "Sorted sector list before freeing:\r\n");
       for (uint16_t i = 0; i < sectorCount; i++)
       {
         PFS_LOG(6, "pos %d sector %d eraseCount %d firstFreeBlock %d\r\n", i, pSectors[i]->getSectorNumber(), pSectors[i]->getEraseCount(), pSectors[i]->getFirstFreeBlock());
       }
       PFS_LOG(5, "freeing sector %d\r\n", sectorCount - 1);
-      pSectors[sectorCount - 1]->format(SecureSector::nextEraseCount(pSectors[sectorCount - 1]->getEraseCount()));
+      if (!pSectors[sectorCount - 1]->format(SecureSector::nextEraseCount(pSectors[sectorCount - 1]->getEraseCount())))
+      {
+        for (const auto backup : blocksToPreserve) delete backup;
+        return false;
+      }
     }
 
     bool result = true;
@@ -193,9 +202,9 @@ namespace PicoFlashStorage
     // don't erase the oldest sector if its data couldn't be preserved, the next write tries again
     if (!result) return false;
 
-    result = pSectors[0]->format(SecureSector::nextEraseCount(pSectors[sectorCount - 1]->getEraseCount()));
+    // if this fails the sector becomes the reserved one and is formatted again with the next reclaim
+    pSectors[0]->format(SecureSector::nextEraseCount(pSectors[sectorCount - 1]->getEraseCount()));
     sort();
-    if (!result) return false;
 
     // Keep last sector reserved; use any writable sector with free space.
     return writeToFreeBlock(block, written) && written;

@@ -68,7 +68,33 @@ namespace PicoFlashStorage
 
   bool SecureSector::format(int eraseCount)
   {
+    for (uint8_t retry = 0; retry < 3; retry++)
+    {
+      if (formatOnce(eraseCount)) return true;
+    }
+    // The sector isn't used until it has been formatted successfully. Keep the intended erase count
+    // instead of the one read from the invalid header, otherwise the sort order of the sectors is wrong.
+    headerValid = false;
     this->eraseCount = eraseCount;
+    return false;
+  }
+
+  bool SecureSector::formatOnce(int eraseCount)
+  {
+    this->eraseCount = eraseCount;
+    const uint8_t* address = (const uint8_t*)XIP_BASE + sectorNumber * FLASH_SECTOR_SIZE;
+    if (!isEmpty())
+    {
+      // Invalidate the header first. If power is lost while erasing, a partly erased sector with
+      // a valid header would be treated as sector with free space.
+      memcpy(buffer, address, FLASH_PAGE_SIZE);
+      memset(buffer, 0, 16);
+      FlashStorage::beginFlashAccess();
+      uint32_t ints = save_and_disable_interrupts();
+      flash_range_program(sectorNumber * FLASH_SECTOR_SIZE, buffer, FLASH_PAGE_SIZE);
+      restore_interrupts(ints);
+      FlashStorage::endFlashAccess();
+    }
     memset(buffer, 0xff, FLASH_PAGE_SIZE);
     memcpy(buffer, identity, sizeof(identity));
     buffer[11] = eraseCount >> 16;
@@ -87,6 +113,7 @@ namespace PicoFlashStorage
 
   bool SecureSector::write(FlashWriteBlock* block)
   {
+    if (!headerValid) return false;
     auto blockIndex = getFirstFreeBlock();
     if (blockIndex >= getMaxBlockCount()) return false;
     const uint8_t* address = getBlockAddress(blockIndex);
@@ -111,11 +138,12 @@ namespace PicoFlashStorage
 
   bool SecureSector::hasFreeBlock() const
   {
-    return getFirstFreeBlock() < getMaxBlockCount();
+    return headerValid && getFirstFreeBlock() < getMaxBlockCount();
   }
 
   uint16_t SecureSector::getFirstFreeBlock() const
   {
+    if (!headerValid) return 0;     // content of a sector without valid header must not be used
     return ((getFreeMemoryStartOffset() + 7) / 8) - 2;
   }
 

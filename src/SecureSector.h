@@ -21,6 +21,8 @@ namespace PicoFlashStorage
   class SecureSector
   {
   private:
+    bool formatOnce(int eraseCount);
+
     uint8_t   identity[8];
     int       eraseCount;
     uint16_t  sectorNumber;

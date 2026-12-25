@@ -56,7 +56,11 @@ namespace PicoFlashStorage
 
     const uint8_t* signature;
 
+    bool writeError = false;
+
     void sort();
+    bool writeBlock(FlashWriteBlock* block);
+    bool writeToFreeBlock(FlashWriteBlock* block, bool& written);
 
   public:
     /**
@@ -78,6 +82,24 @@ namespace PicoFlashStorage
      * @return true if write successful, false if failed or no space available
      */
     bool write(FlashWriteBlock* block);
+
+    /**
+     * @brief Tells if the last attempt to store changed data failed
+     * @return true after a failed write, false again after the next successful write
+     */
+    bool hasWriteError() const;
+
+    /**
+     * @brief Registers optional callbacks which are called before and after each flash erase/program operation
+     *
+     * The other core is stopped automatically if it was started with setup1()/loop1(). It isn't stopped if it
+     * was started with multicore_launch_core1(). Use the callbacks if the other core additionally must not be
+     * stopped at certain times, e.g. while it is sending time critical data.
+     * The callbacks must not write to the flash storage.
+     */
+    static void setAccessCallbacks(void (*before)(), void (*after)());
+    static void beginFlashAccess();
+    static void endFlashAccess();
 
     /**
      * @brief Gets the maximum erase count across all sectors (wear level indicator)
@@ -140,5 +162,9 @@ namespace PicoFlashStorage
      * @brief Log level for debug output (0 = none, higher values increase verbosity)
      */
     static uint8_t LogLevel;
+
+  private:
+    static void (*beforeAccess)();
+    static void (*afterAccess)();
   };
 }

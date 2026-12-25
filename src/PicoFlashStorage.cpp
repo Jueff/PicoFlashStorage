@@ -16,6 +16,30 @@ namespace PicoFlashStorage
 {
 
   uint8_t FlashStorage::LogLevel = 0;
+  void (*FlashStorage::beforeAccess)() = nullptr;
+  void (*FlashStorage::afterAccess)() = nullptr;
+
+  void FlashStorage::setAccessCallbacks(void (*before)(), void (*after)())
+  {
+    beforeAccess = before;
+    afterAccess = after;
+  }
+
+  void FlashStorage::beginFlashAccess()
+  {
+    if (beforeAccess) beforeAccess();
+#if defined(ARDUINO_ARCH_RP2040) && !defined(ARDUINO_ARCH_MBED)
+    rp2040.idleOtherCore();     // code can't be executed from flash while erasing/programming
+#endif
+  }
+
+  void FlashStorage::endFlashAccess()
+  {
+#if defined(ARDUINO_ARCH_RP2040) && !defined(ARDUINO_ARCH_MBED)
+    rp2040.resumeOtherCore();
+#endif
+    if (afterAccess) afterAccess();
+  }
 
 // Constructor
   FlashStorage::FlashStorage(uint16_t baseSectorNumber, uint16_t sectorCount, const uint8_t identity[8])
@@ -73,7 +97,36 @@ namespace PicoFlashStorage
     free(pSectors);
   }
 
+  bool FlashStorage::hasWriteError() const
+  {
+    return writeError;
+  }
+
   bool FlashStorage::write(FlashWriteBlock* block)
+  {
+    writeError = !writeBlock(block);
+    return !writeError;
+  }
+
+  // Writes to the first sector with free space, the last sector is kept reserved.
+  // Never skips a sector which still has free blocks, otherwise older data would win on lookup.
+  // Returns true if a sector with free space was found, written tells if the data has been stored.
+  bool FlashStorage::writeToFreeBlock(FlashWriteBlock* block, bool& written)
+  {
+    written = false;
+    for (uint16_t i = 0; i < sectorCount - 1; i++)
+    {
+      for (uint8_t retry = 0; retry < 3 && pSectors[i]->hasFreeBlock(); retry++)
+      {
+        written = pSectors[i]->write(block);
+        if (written) return true;
+      }
+      if (pSectors[i]->hasFreeBlock()) return true;
+    }
+    return false;
+  }
+
+  bool FlashStorage::writeBlock(FlashWriteBlock* block)
   {
     if (sectorCount < 2 || !pSectors)
     {
@@ -92,10 +145,8 @@ namespace PicoFlashStorage
 
     PFS_LOG(5, "data of block type %d/%d needs to be written\r\n", block->getType(), block->getSubtype());
 
-    for (uint16_t i = 0; i < sectorCount - 1; i++)
-    {
-      if (pSectors[i]->hasFreeBlock() && pSectors[i]->write(block)) return true;
-    }
+    bool written;
+    if (writeToFreeBlock(block, written)) return written;
     PFS_LOG(3, "no free block found to write type %d/%d\r\n", block->getType(), block->getSubtype());
     bool allBlocksFree = pSectors[sectorCount - 1]->getFirstFreeBlock() == 0;
 
@@ -133,21 +184,21 @@ namespace PicoFlashStorage
     for (const auto backup : blocksToPreserve)
     {
       PFS_LOG(5, "preserving block type %d/%d\r\n", backup->getType(), backup->getSubtype());
-      result &= pSectors[sectorCount - 1]->write(backup);
+      bool preserved = false;
+      for (uint8_t retry = 0; retry < 3 && !preserved; retry++) preserved = pSectors[sectorCount - 1]->write(backup);
+      result &= preserved;
       delete backup;
     }
 
-    pSectors[0]->format(SecureSector::nextEraseCount(pSectors[sectorCount - 1]->getEraseCount()));
-    sort();
+    // don't erase the oldest sector if its data couldn't be preserved, the next write tries again
+    if (!result) return false;
 
+    result = pSectors[0]->format(SecureSector::nextEraseCount(pSectors[sectorCount - 1]->getEraseCount()));
+    sort();
     if (!result) return false;
 
     // Keep last sector reserved; use any writable sector with free space.
-    for (uint16_t i = 0; i < sectorCount - 1; i++)
-    {
-      if (pSectors[i]->hasFreeBlock() && pSectors[i]->write(block)) return true;
-    }
-    return false;
+    return writeToFreeBlock(block, written) && written;
   }
 
   int FlashStorage::getMaxEraseCount()

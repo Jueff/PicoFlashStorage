@@ -11,6 +11,8 @@ It manages multiple flash sectors with automatic wear leveling, CRC integrity ch
 - `FlashStorage::setAccessCallbacks()` to synchronize time critical code of the other core.
 - Written blocks are verified, `hasWriteError()` tells if the last write failed.
 - The oldest sector is not erased if its data couldn't be preserved.
+- No outdated data after an interrupted erase or a failed format of a sector.
+- Data stored by 1.2.0 are still used, the format is unchanged.
 
 ## What's new in 1.2.0
 
